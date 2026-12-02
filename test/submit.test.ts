@@ -411,14 +411,14 @@ test("the stdout write never follows a link at the final component, even one swa
   expect(existsSync(join(outside, "nothing-yet.txt"))).toBe(false);
 });
 
-test("the cache dir is created owner-only (0700), (AGT-2872)", () => {
+test("the cache dir is created owner-only, 0700 (AGT-2872)", () => {
   const before = process.env.PRVIEW_HOME;
   const base = mkdtempSync(join(tmp, "home0700-"));
   process.env.PRVIEW_HOME = join(base, "parent", "prview");
   try {
     ensureHome();
     expect(statSync(join(base, "parent", "prview")).mode & 0o777).toBe(0o700);
-  } finally { process.env.PRVIEW_HOME = before; }
+  } finally { if (before === undefined) delete process.env.PRVIEW_HOME; else process.env.PRVIEW_HOME = before; }
 });
 
 test("a refused redirect: the hook does not run, nothing is written outside, the record says why", async () => {
