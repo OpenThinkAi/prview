@@ -10,7 +10,7 @@
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { earlyTitles } from "./blind.ts";
 import { filterOf, type Filter } from "./filter.ts";
 import { clean, visible } from "./sanitize.ts";
@@ -67,6 +67,15 @@ export type Pos = { item: number; line: number };
 export type Review = { slug: string; repo: string; ref?: string; worktree: string; context: number; created: string; pos: Pos; /** The severity filter (`f h`/`f m`/`f a`), kept here with the reader's place, never in the document; absent means all. */ filter?: Filter; ai?: Ai; doc: Doc; suggested?: Suggested[]; asks?: Asks; /** Where the reader's carried-over comments came from (carryover.ts), kept with the review, never in the document. */ carried?: Carried; /** A re-review (rereview.ts): the head last submitted at and what changed since; never in the document. */ since?: Since; /** `v s`: only the blocks changed since that review are shown, kept like the filter. */ sinceOnly?: true; /** A re-review: what the last submit posted, and where each item is now (previous.ts); worked out on every open, never in the document. */ previous?: Previous; /** A re-review: replies and resolves queued on those items for the next submit (earlier.ts), kept with the review, never in the document. */ earlier?: EarlierQueue };
 
 export const home = () => process.env.PRVIEW_HOME ?? join(homedir(), ".cache", "prview");
+/** Create the cache dir owner-only (0700): it holds PR code, reviews, `a ?` conversations and private ignore notes.
+ * Only a dir this call creates gets the mode (an existing one, or a PRVIEW_HOME the user chose, is left as it is),
+ * and only the last component: parents such as ~/.cache are made with the usual mode. */
+export function ensureHome(): string {
+  const h = home();
+  mkdirSync(dirname(h), { recursive: true });
+  mkdirSync(h, { recursive: true, mode: 0o700 });
+  return h;
+}
 const metaOf = (slug: string) => join(home(), `${slug}.json`);
 
 // ---------------------------------------------------------------- what to review
@@ -246,7 +255,7 @@ export function checkHead(r: Review): void {
 }
 
 export function save(r: Review): void {
-  mkdirSync(home(), { recursive: true });
+  ensureHome();
   writeFileSync(metaOf(r.slug), JSON.stringify(r));
 }
 
@@ -321,7 +330,7 @@ export function repoFor(target: string | undefined, explicit: string | undefined
 }
 
 function worktreeAt(repo: string, slug: string, head: string): string {
-  mkdirSync(home(), { recursive: true });
+  ensureHome();
   const worktree = join(home(), slug);
   if (existsSync(join(worktree, ".git"))) git(["checkout", "-q", "--detach", "-f", head], worktree);
   else {

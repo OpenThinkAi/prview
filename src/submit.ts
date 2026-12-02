@@ -13,11 +13,11 @@
 // stopped after HOOK_TIMEOUT_MS. `{file}` is a copy of the document without the reader's private ignore
 // notes. The preview shows exactly that before anything runs.
 
-import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, constants, lstatSync, mkdirSync, openSync, realpathSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { FileDiff } from "./diff.ts";
 import { hunksOf } from "./guide.ts";
-import { exportDocument, Fail, save, VERDICT, writeup, type Review } from "./build.ts";
+import { ensureHome, exportDocument, Fail, save, VERDICT, writeup, type Review } from "./build.ts";
 import { PostError, type Doc, type Human, type Submission, type Target } from "./document.ts";
 import { freshStamp, historyDir, submittedDir } from "./history.ts";
 import { adapterFor, postingOf, spawn, type Adapter, type Posting, type Runner } from "./platform.ts";
@@ -56,6 +56,30 @@ export function redirectRefusal(cwd: string, target: string): string | undefined
   if (real === root) return `the redirect to ${target} is the worktree itself`;
   if (relative(root, real).split(sep)[0] === ".git") return `the redirect to ${target} is inside the worktree's .git`;
   return undefined;
+}
+
+/**
+ * Write the hook's stdout without following a link at the final path component. redirectRefusal checks the path
+ * just before this, but a background child of the hook could swap a link in between; O_NOFOLLOW makes that open fail
+ * (ELOOP) instead of writing through it. A new file is created with O_EXCL, an existing regular file is truncated.
+ */
+export function writeRedirect(path: string, data: string): void {
+  const nofollow = constants.O_NOFOLLOW ?? 0; // undefined on Windows, where the check above is all there is
+  let fd: number;
+  try { fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | nofollow, 0o644); }
+  catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ELOOP" || code === "EMLINK") throw new Error("it became a link after the check; not followed");
+    if (code !== "EEXIST") throw e;
+    try { fd = openSync(path, constants.O_WRONLY | constants.O_TRUNC | nofollow); }
+    catch (e2) {
+      const c2 = (e2 as NodeJS.ErrnoException).code;
+      if (c2 === "ELOOP" || c2 === "EMLINK") throw new Error("it became a link after the check; not followed");
+      throw e2;
+    }
+  }
+  try { const buf = Buffer.from(data); let off = 0; while (off < buf.length) off += writeSync(fd, buf, off, buf.length - off); }
+  finally { closeSync(fd); }
 }
 
 export function hookOf(run: string[], file: string, cwd: string, timeoutMs = HOOK_TIMEOUT_MS): Hook {
@@ -224,6 +248,7 @@ export async function submit(r: Review, files: FileDiff[], opts: Choices & { all
 
   // 1. The document, before anything that can fail for reasons outside this machine.
   try {
+    ensureHome();
     mkdirSync(dirname(p.file), { recursive: true });
     writeFileSync(p.md, writeup(d, files, opts.defaults));
     writeFileSync(p.file, exportDocument(r));
@@ -268,7 +293,7 @@ export async function submit(r: Review, files: FileDiff[], opts: Choices & { all
       // Checked again now: the hook ran in the worktree and could have put a link where the path was clean a moment ago.
       const late = h.stdout ? redirectRefusal(h.cwd, h.stdout) : undefined;
       if (late) writeError = late;
-      else if (h.stdout && !res.error) { try { writeFileSync(h.stdout, res.stdout); } catch (e) { writeError = `could not write ${h.stdout}: ${(e as Error).message}`; } }
+      else if (h.stdout && !res.error) { try { writeRedirect(h.stdout, res.stdout); } catch (e) { writeError = `could not write ${h.stdout}: ${(e as Error).message}`; } }
       rec.output = tail([h.stdout ? "" : res.stdout, res.stderr].filter(Boolean).join("\n"));
       if (res.timedOut) rec.timed_out = true;
       const error = res.error ?? (writeError || undefined);

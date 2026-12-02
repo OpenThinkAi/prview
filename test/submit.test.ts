@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseDiff } from "../src/diff.ts";
@@ -7,8 +7,8 @@ import { hunksOf } from "../src/guide.ts";
 import { argvOf, merge, parseDocument, SCHEMA, splitArgs, type Doc } from "../src/document.ts";
 import { adapterFor, github, postingOf, type Runner } from "../src/platform.ts";
 import { isRemoteCall, remoteOut, withRemote } from "./gh-remote.ts";
-import { describe, hookOf, planOf, unboundMemo, unboundOf, postPreview, redirectRefusal, runHook, shown, submit, type HookRunner } from "../src/submit.ts";
-import type { Review } from "../src/build.ts";
+import { describe, hookOf, planOf, unboundMemo, unboundOf, postPreview, redirectRefusal, runHook, shown, submit, writeRedirect, type HookRunner } from "../src/submit.ts";
+import { ensureHome, type Review } from "../src/build.ts";
 import { decide } from "../src/triage.ts";
 
 // Submitting writes under $PRVIEW_HOME and runs the hook in the review's worktree: both are scratch
@@ -393,6 +393,32 @@ test("a > path must land inside the worktree: absolute, .. and symlinks out are 
   }
   expect(hookOf(["cat", ">", "../x"], "/f", wt).refused).toContain("outside the worktree");
   expect(hookOf(["cat", ">", "x"], "/f", wt).refused).toBeUndefined();
+});
+
+test("the stdout write never follows a link at the final component, even one swapped in after the check (AGT-2873)", () => {
+  const wt = mkdtempSync(join(tmp, "nf-")), outside = mkdtempSync(join(tmp, "nf-out-"));
+  writeRedirect(join(wt, "new.txt"), "fresh");
+  expect(readFileSync(join(wt, "new.txt"), "utf8")).toBe("fresh");
+  writeFileSync(join(wt, "old.txt"), "a much longer previous content");
+  writeRedirect(join(wt, "old.txt"), "short");
+  expect(readFileSync(join(wt, "old.txt"), "utf8")).toBe("short"); // an existing file is truncated, not overlaid
+  writeFileSync(join(outside, "target.txt"), "untouched");
+  symlinkSync(join(outside, "target.txt"), join(wt, "swapped"));
+  symlinkSync(join(outside, "nothing-yet.txt"), join(wt, "dangling"));
+  expect(() => writeRedirect(join(wt, "swapped"), "evil")).toThrow("not followed");
+  expect(() => writeRedirect(join(wt, "dangling"), "evil")).toThrow("not followed");
+  expect(readFileSync(join(outside, "target.txt"), "utf8")).toBe("untouched");
+  expect(existsSync(join(outside, "nothing-yet.txt"))).toBe(false);
+});
+
+test("the cache dir is created owner-only, 0700 (AGT-2872)", () => {
+  const before = process.env.PRVIEW_HOME;
+  const base = mkdtempSync(join(tmp, "home0700-"));
+  process.env.PRVIEW_HOME = join(base, "parent", "prview");
+  try {
+    ensureHome();
+    expect(statSync(join(base, "parent", "prview")).mode & 0o777).toBe(0o700);
+  } finally { if (before === undefined) delete process.env.PRVIEW_HOME; else process.env.PRVIEW_HOME = before; }
 });
 
 test("a refused redirect: the hook does not run, nothing is written outside, the record says why", async () => {

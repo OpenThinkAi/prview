@@ -47,6 +47,13 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Deployment environment (AGT-2873, mirrors stamp-cli's publish.yml). The OIDC token then carries an
+    # `environment: npm-publish` claim, so the npm Trusted Publisher can be bound to this environment, and the
+    # environment's deployment-branch rule / required reviewers become a second control on who can publish.
+    # Operator setup (manual, not done by this file): Settings -> Environments -> npm-publish -> Deployment
+    # branches: main (optionally required reviewers); then npm package -> Settings -> Trusted Publishers ->
+    # Environment: npm-publish. Until the environment exists, GitHub creates it unprotected on first run.
+    environment: npm-publish
     permissions:
       contents: read
       id-token: write
@@ -54,9 +61,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Exact Node version, not a range: Node 24.17.0 bundles npm 11.13.0, which publishes with OIDC (needs npm
+      # 11.5.1+). Using the bundled npm means this job, which holds id-token: write, downloads no npm CLI at
+      # publish time (it used to run `npx -y npm@11.13.0`, an unpinned-integrity fetch). Bump deliberately.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: "22"
+          node-version: "24.17.0"
           registry-url: "https://registry.npmjs.org"
 
       # package.json values are file content: pass them through env, never ${{ }} into the script.
@@ -99,9 +109,12 @@ jobs:
           fi
 
       # No build step: the package ships source (src/ runs on Bun). npm 11.5.1+ is needed for OIDC auth on the
-      # registry PUT; Node 22 bundles npm 10, so fetch a pinned npm via npx (not @latest: this step holds id-token).
+      # registry PUT; fail loudly if the bundled npm is ever older (e.g. a Node pin moved backwards).
       - name: publish
         if: steps.check.outputs.published == 'false'
         env:
           DIST_TAG: ${{ steps.version.outputs.dist_tag }}
-        run: npx -y npm@11.13.0 publish --access public --provenance --tag "$DIST_TAG"
+        run: |
+          NPM_VERSION=$(npm --version)
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); if (a<11||(a===11&&(b<5||(b===5&&c<1)))) { console.error(`npm ${process.argv[1]} is older than 11.5.1, which OIDC publish needs`); process.exit(1) }' "$NPM_VERSION"
+          npm publish --access public --provenance --tag "$DIST_TAG"

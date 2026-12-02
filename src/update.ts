@@ -14,7 +14,7 @@
 
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { clean } from "./sanitize.ts";
 
 export const PACKAGE = "@openthink/prview";
@@ -115,9 +115,15 @@ function readStamp(home: string): Stamp | null {
   } catch { return null; }
 }
 
+/** prview's cache dir, created owner-only like build.ts's ensureHome (only the last component, only if new). */
+function makeHome(home: string): void {
+  mkdirSync(dirname(home), { recursive: true });
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+}
+
 function writeStamp(home: string, s: Stamp): void {
   try {
-    mkdirSync(home, { recursive: true });
+    makeHome(home);
     const tmp = `${stampPath(home)}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(s) + "\n");
     renameSync(tmp, stampPath(home));
@@ -216,7 +222,7 @@ const lockPath = (home: string) => join(home, "update.lock");
 
 /** Take the install lock, or false when another install holds it (a lock older than an install can take is broken). */
 function lock(home: string, now: number): boolean {
-  mkdirSync(home, { recursive: true });
+  makeHome(home);
   const p = lockPath(home);
   try { if (existsSync(p) && now - statSync(p).mtimeMs > STALE_LOCK_MS) rmSync(p, { force: true }); } catch { /* raced: try anyway */ }
   try { closeSync(openSync(p, "wx")); writeFileSync(p, String(process.pid)); return true; } catch { return false; }
