@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 // prview: review a pull request in the terminal. A model prepares the reading; you do the reviewing.
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { all, build, preparedBy, checkHead, exportDocument, Fail, filesOf, home, importDocument, load, remove, reopen, repoFor, writeup, type BuildOpts, type Review } from "./build.ts";
+import { all, build, preparedBy, checkHead, ensureHome, exportDocument, Fail, filesOf, home, importDocument, load, remove, reopen, repoFor, writeup, type BuildOpts, type Review } from "./build.ts";
 import { ConfigError, configPath, isRefuteDepth, loadConfig, realLookups, REFUTE_DEPTHS, resolveModel, roleModel, ROLES, type Config } from "./config.ts";
 import { describeKeymap, installKeymap } from "./keys.ts";
 import { probe } from "./llm.ts";
@@ -181,7 +181,7 @@ async function reviewLoop(r: Review, cfg: Config, blind: boolean, dryRun: boolea
 /** Opens `text` in the editor as a file beside the review's state and returns what was saved; on any failure, `text` as it was. */
 function editComment(r: Review, text: string, configured?: Config["editor"]): string {
   const file = join(home(), `${r.slug}.comment.md`);
-  try { mkdirSync(home(), { recursive: true }); writeFileSync(file, text ? text + "\n" : ""); } catch { return text; }
+  try { ensureHome(); writeFileSync(file, text ? text + "\n" : ""); } catch { return text; }
   const lines = text.split("\n").length;
   const p = Bun.spawnSync(editorArgs(editor(process.env, configured), file, lines, r.worktree), { cwd: r.worktree, stdio: ["inherit", "inherit", "inherit"] });
   if (p.exitCode !== 0) console.error(`prview: the editor exited with ${p.exitCode}; the comment is as it was saved`);
