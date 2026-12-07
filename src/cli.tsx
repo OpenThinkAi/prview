@@ -16,7 +16,7 @@ import { clean } from "./sanitize.ts";
 import type { Flow } from "./submit-flow.ts";
 import { backgroundCheck, managerOf, realDeps, runningVersion, updateCommand } from "./update.ts";
 
-const USAGE = `usage: prview <PR# | PR url (GitHub or Azure DevOps) | base..head | branch> [--repo DIR] [--context N] [--ai MODEL | --no-ai] [--samples N] [--refute LEVEL] [--blind | --no-blind] [--fresh] [--full] [--dry-run]
+const USAGE = `usage: prview <PR# | PR url (GitHub or Azure DevOps) | base..head | branch> [--repo DIR] [--context N] [--ai MODEL | --no-ai] [--samples N] [--refute LEVEL] [--focus-file PATH | --no-focus-file] [--blind | --no-blind] [--fresh] [--full] [--dry-run]
   Opens the change in a full-screen review: a guide (a model) has ordered the hunks into chapters,
   core change first, tests last, and says what to verify in each; mechanical hunks (whitespace, lock
   files, pure moves, classified by rule) come last; a critic (a model) has raised findings, each
@@ -35,6 +35,9 @@ const USAGE = `usage: prview <PR# | PR url (GitHub or Azure DevOps) | base..head
   call that sees the file around the line), deep (then an agent that reads the code re-checks the high findings
   still standing) or thorough (the agent re-checks every finding still standing). refute = "<level>" in the config
   (or the settings view, \\) makes it the default; it applies when a review is prepared, so --fresh redoes one at it.
+  --focus-file PATH replaces what the critic is told to look for with the text of PATH, for this run (how it reads
+  the hunks and replies stays the same); focus_file = "<path>" in the config makes it the default, and --no-focus-file
+  goes back to the built-in focus for a run. A review prepared with another focus is prepared again when it is opened.
   Models are named in ~/.config/prview/config.toml ($PRVIEW_CONFIG) and assigned per role (guide, critic,
   refute, ask, deep); with no config every role is claude -p on your subscription. --ai MODEL uses one named
   model for every role this run; --no-ai skips the models.
@@ -247,6 +250,12 @@ async function main(args: string[]): Promise<void> {
       if (!isRefuteDepth(d)) throw new Fail(`--refute takes one of ${REFUTE_DEPTHS.join(", ")}`);
       opts.refute = d;
     }
+    else if (a === "--focus-file") {
+      const f = args[++i];
+      if (!f || f.startsWith("-")) throw new Fail("--focus-file takes a path to a file");
+      opts.focusFile = resolve(f);
+    }
+    else if (a === "--no-focus-file") opts.focusFile = null;
     else if (a === "--ai") {
       const n = args[++i];
       if (!n || n.startsWith("-")) throw new Fail("--ai takes a model name from your config (prview models)");
@@ -267,7 +276,7 @@ async function main(args: string[]): Promise<void> {
     case "keys": console.log(describeKeymap(loadConfig().keymap)); return;
     case "update": { const u = await updateCommand(realDeps(home()), { dryRun: opts.dryRun }); for (const l of u.lines) (u.ok ? console.log : (t: string) => console.error(`prview: ${t}`))(l); if (!u.ok) process.exitCode = 1; return; }
     case "list": console.log(all().map(({ slug, doc: { target: t, human: h } }) => `${slug}\t${t.label}\t${h.visited.length} read · ${h.comments.length} notes\t${t.title}`).join("\n")); return;
-    case "writeup": { if (!a1) throw new Fail("usage: prview writeup <name>"); const r = load(a1); process.stdout.write(writeup(r.doc, filesOf(r), loadConfig().defaults)); const by = preparedBy(r.ai?.runs, r.ai?.refute); if (by) process.stderr.write(`${by}\n`); return; }
+    case "writeup": { if (!a1) throw new Fail("usage: prview writeup <name>"); const r = load(a1); process.stdout.write(writeup(r.doc, filesOf(r), loadConfig().defaults)); const by = preparedBy(r.ai?.runs, r.ai?.refute, r.ai?.focus); if (by) process.stderr.write(`${by}\n`); return; }
     case "export": { if (!a1) throw new Fail("usage: prview export <name>"); process.stdout.write(exportDocument(load(a1))); return; }
     case "import": { const r = importDocument(await doc(), opts.repo, opts.mine); console.log(`${r.slug}: ${r.doc.plan.chapters.length} chapters, ${findingCount(r)}. Open it with: prview open ${r.slug}`); return; }
     case "show": { if (!process.stdout.isTTY) throw new Fail("prview needs a terminal"); const cfg = start(); return review(importDocument(await doc(), opts.repo, opts.mine), cfg, opts.blind ?? cfg.blind, opts.dryRun); }

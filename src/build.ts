@@ -19,7 +19,7 @@ import { parseDiff, type FileDiff } from "./diff.ts";
 import { readInTree } from "./intree.ts";
 import { blank, Fail, fit, merge, parseDocument, SCHEMA, suggestions, type Comment, type Doc, type Suggested, type Target } from "./document.ts";
 import {
-  applyReask, applyRefute, classify, CRITIC_SYSTEM, criticPrompt, filePlan, GUIDE_SYSTEM, guidePrompt, hunksOf, refutable,
+  applyReask, applyRefute, classify, CRITIC_SYSTEM, criticPrompt, criticSystem, filePlan, GUIDE_SYSTEM, guidePrompt, hunksOf, refutable,
   mergeFindings, readCritic, readGuide, applyTitleReask, changedChapter, changedSince, REREVIEW_RULE, settleAgainst, type Again, type EarlierNote, TITLE_REASK_SYSTEM, titleReaskPrompt, titleOf, REASK_SYSTEM, reaskPrompt, REFUTE_SYSTEM, refutePrompt, type Chapter, type Finding, type HunkAt, type Mechanical, type Plan,
 } from "./guide.ts";
 import { DEEP_LIMITS, DEFAULT_REFUTE, loadConfig, realLookups, resolveRoles, type DeepLimits, type RefuteDepth, type Resolved, type Role } from "./config.ts";
@@ -46,7 +46,7 @@ export type Run = { role: "guide" | "critic" | "refute" | "deep" | "ask"; /** th
  * A run with neither a model id nor a configured name (a review stored before ids were recorded) makes the whole line absent:
  * a line naming "unknown" tells the reader nothing.
  */
-export function preparedBy(runs: Run[] | undefined, refute?: RefuteDepth): string | undefined {
+export function preparedBy(runs: Run[] | undefined, refute?: RefuteDepth, focus?: string): string | undefined {
   const by = new Map<string, string[]>();
   for (const role of ["guide", "critic", "refute"] as const) {
     const r = runs?.find((x) => x.role === role);
@@ -56,10 +56,11 @@ export function preparedBy(runs: Run[] | undefined, refute?: RefuteDepth): strin
     by.set(id, [...(by.get(id) ?? []), role]);
   }
   const depth = refute && refute !== DEFAULT_REFUTE ? ` · refute ${refute}` : "";
-  return by.size ? `Prepared by ${[...by].map(([id, roles]) => `${id} (${roles.join(", ")})`).join(", ")}${depth}` : undefined;
+  const lens = focus ? ` · focus ${focus}` : "";
+  return by.size ? `Prepared by ${[...by].map(([id, roles]) => `${id} (${roles.join(", ")})`).join(", ")}${depth}${lens}` : undefined;
 }
 /** `models` names what each role used, so `ask` in a reopened review talks to the same model. */
-export type Ai = { models: Partial<Record<Role, string>>; at: string; errors: string[]; samples?: number; runs?: Run[]; /** The refute depth it was prepared with; absent means quick (every review before the setting). */ refute?: RefuteDepth; /** A re-review prepared incrementally: the earlier head the critic read changes since. Absent: the whole PR was read. */ since?: string };
+export type Ai = { models: Partial<Record<Role, string>>; at: string; errors: string[]; samples?: number; runs?: Run[]; /** The refute depth it was prepared with; absent means quick (every review before the setting). */ refute?: RefuteDepth; /** A re-review prepared incrementally: the earlier head the critic read changes since. Absent: the whole PR was read. */ since?: string; /** The focus_file it was prepared with, as `name@hash` (focusTag); absent means the built-in focus. */ focus?: string };
 export type Pos = { item: number; line: number };
 /** `ref` is what was asked for (a PR's canonical URL, a PR number in a review stored before URLs were, or a range), so the review can be rebuilt at a newer head. */
 /** `suggested`: the verdicts of documents imported at this head, shown in the opening summary as information only. */
@@ -150,7 +151,7 @@ export type RefuteOpts = { depth: RefuteDepth; limits?: DeepLimits; runner?: Run
  * pipeline tests. `again` (a re-review whose earlier head is in the clone): the critic reads only the blocks changed
  * since that head, knowing the earlier comments, and what it raises on unchanged lines or repeats is withdrawn (guide.ts).
  */
-export async function guideAndCritic(src: Target, files: FileDiff[], worktree: string, models: Pick<Record<Role, Resolved>, "guide" | "critic" | "refute">, samples: number, say: Progress, call: Call = complete, refute: RefuteOpts = { depth: DEFAULT_REFUTE }, again?: Again): Promise<{ doc: Doc; errors: string[]; runs: Run[] }> {
+export async function guideAndCritic(src: Target, files: FileDiff[], worktree: string, models: Pick<Record<Role, Resolved>, "guide" | "critic" | "refute">, samples: number, say: Progress, call: Call = complete, refute: RefuteOpts = { depth: DEFAULT_REFUTE }, again?: Again, critic: string = CRITIC_SYSTEM): Promise<{ doc: Doc; errors: string[]; runs: Run[] }> {
   const errors: string[] = [], runs: Run[] = [];
   // The id each role shows: the config's own until a reply says better, `default` if neither is known yet.
   // Keyed by model name, so a role sharing a model another role has already heard from starts with the real id.
@@ -173,7 +174,7 @@ export async function guideAndCritic(src: Target, files: FileDiff[], worktree: s
   // A re-review reads each chapter's changed blocks only; a chapter with none is not read at all. The index stays the
   // chapter's own, so ids do not depend on which chapters were skipped.
   const read = plan.chapters.flatMap((c, i) => { const cut = again ? changedChapter(c, hunks, again) : c; return cut ? [{ c: cut, i }] : []; });
-  const system = again ? `${CRITIC_SYSTEM}\n${REREVIEW_RULE}` : CRITIC_SYSTEM;
+  const system = again ? `${critic}\n${REREVIEW_RULE}` : critic;
   if (again) {
     const n = hunks.filter((h) => changedSince(again, h)).length;
     say(`${tag("critic")}: re-review: ${n} block${n === 1 ? "" : "s"} changed since ${again.since.head.slice(0, 7)}, in ${read.length} of ${plan.chapters.length} chapters`);
@@ -343,7 +344,21 @@ function worktreeAt(repo: string, slug: string, head: string): string {
 
 // ---------------------------------------------------------------- building
 
-export type BuildOpts = { /** The refute depth for this run (`--refute`); the config's when absent. */ refute?: RefuteDepth; context?: number; /** a model name (--ai) for every role, undefined for the configured roles, null for no models. */ ai?: string | null; fresh?: boolean; /** `--full`: a re-review's AI passes read the whole PR, not only what changed since the last review. */ full?: boolean; samples?: number; say?: Progress; /** REST for a platform that needs it (Azure DevOps); the credentialed real one when absent, a fake in tests. */ http?: Http; /** How a re-review reads the earlier threads' replies (previous-read.ts); the real platform when absent, a fake in tests. */ remote?: RemoteDeps };
+/** The text of a `focus_file`, or undefined when none is set. A set file that cannot be read fails loudly. */
+export function houseRules(path: string | undefined): string | undefined {
+  if (!path) return undefined;
+  if (!existsSync(path)) throw new Fail(`focus_file ${path} does not exist`);
+  const text = readFileSync(path, "utf8");
+  if (text.length > 16_000) throw new Fail(`focus_file ${path} is ${text.length} characters; keep it under 16000`);
+  return text.trim() || undefined;
+}
+
+/** Names a focus in a saved review: the file's name and a hash of its text, so an edited file counts as a new focus. */
+export function focusTag(path: string, text: string): string {
+  return `${basename(path)}@${new Bun.CryptoHasher("sha256").update(text).digest("hex").slice(0, 8)}`;
+}
+
+export type BuildOpts = { /** The refute depth for this run (`--refute`); the config's when absent. */ refute?: RefuteDepth; /** `--focus-file PATH` for this run, or null (`--no-focus-file`) for the built-in focus; the config's when absent. */ focusFile?: string | null; context?: number; /** a model name (--ai) for every role, undefined for the configured roles, null for no models. */ ai?: string | null; fresh?: boolean; /** `--full`: a re-review's AI passes read the whole PR, not only what changed since the last review. */ full?: boolean; samples?: number; say?: Progress; /** REST for a platform that needs it (Azure DevOps); the credentialed real one when absent, a fake in tests. */ http?: Http; /** How a re-review reads the earlier threads' replies (previous-read.ts); the real platform when absent, a fake in tests. */ remote?: RemoteDeps };
 
 export async function build(repo: string, target: string | undefined, opts: BuildOpts = {}): Promise<Review> {
   const context = opts.context ?? 3, say = opts.say ?? (() => {});
@@ -352,6 +367,10 @@ export async function build(repo: string, target: string | undefined, opts: Buil
   const cfg = opts.ai === null ? null : loadConfig();
   const models = opts.ai === null ? null : resolveRoles(cfg!, realLookups(), opts.ai);
   const depth: RefuteDepth = opts.refute ?? cfg?.refute ?? DEFAULT_REFUTE;
+  // Read before anything is fetched, like the credentials: a focus_file that is missing or too long costs nothing.
+  const focusPath = opts.focusFile === null ? undefined : opts.focusFile ?? cfg?.focusFile;
+  const house = models ? houseRules(focusPath) : undefined;
+  const focus = house && focusPath ? focusTag(focusPath, house) : undefined;
   const { slug, target: t } = isPR(target) ? await fromPR(repo, target!, { say, http: opts.http }) : fromRange(repo, target);
   if (t.base === t.head) throw new Fail(`${t.label} has no changes`);
   const worktree = worktreeAt(repo, slug, t.head);
@@ -361,7 +380,10 @@ export async function build(repo: string, target: string | undefined, opts: Buil
   // produced it); once the head moves only the reader's own comments carry over (re-anchored where their line still is,
   // marked with the head they came from: carryover.ts), with the record of what was submitted before.
   // `--full` on a review prepared incrementally (a re-review) redoes it, like --fresh.
-  const same = !!prior && prior.doc.target.head === t.head && !opts.fresh && !(opts.full && prior.ai?.since);
+  // A review prepared with another focus is redone: its findings answer a different question.
+  const refocus = !!models && !!prior?.ai && prior.ai.focus !== focus;
+  if (refocus && prior?.doc.target.head === t.head && !opts.fresh) say(`it was prepared with focus ${prior.ai!.focus ?? "built-in"}; focus is ${focus ?? "built-in"} now, so it is prepared again`);
+  const same = !!prior && prior.doc.target.head === t.head && !opts.fresh && !(opts.full && prior.ai?.since) && !refocus;
   // A re-review: the latest submission that reached the PR reviewed another head (previous-read.ts).
   const pre = previousItems(t, slug);
   // A re-review's layer and previous comments are worked out first: a re-review's AI passes read only what changed since.
@@ -390,9 +412,9 @@ export async function build(repo: string, target: string | undefined, opts: Buil
       const samples = Math.max(1, Math.floor(opts.samples ?? 2));
       const again = since ? await againOf(since, previous, opts, repo, say) : undefined;
       if (opts.full && !since) say("--full: not a re-review, so the whole PR is read anyway");
-      const { doc, errors, runs } = await guideAndCritic(t, files, worktree, models, samples, say, complete, { depth, limits: cfg!.deep }, again);
+      const { doc, errors, runs } = await guideAndCritic(t, files, worktree, models, samples, say, complete, { depth, limits: cfg!.deep }, again, criticSystem(house));
       r.doc = merge(r.doc, fit(doc, files));
-      r.ai = { models: Object.fromEntries(Object.entries(models).map(([k, v]) => [k, v.def.name])) as Record<Role, string>, at: new Date().toISOString(), errors, samples, runs, ...(depth !== DEFAULT_REFUTE ? { refute: depth } : {}), ...(again ? { since: again.since.head } : {}) };
+      r.ai = { models: Object.fromEntries(Object.entries(models).map(([k, v]) => [k, v.def.name])) as Record<Role, string>, at: new Date().toISOString(), errors, samples, runs, ...(depth !== DEFAULT_REFUTE ? { refute: depth } : {}), ...(focus ? { focus } : {}), ...(again ? { since: again.since.head } : {}) };
       for (const e of errors) say(`warning: ${e}`);
       // By rule, from the findings that survived refute; information only, never the verdict submit starts from.
       r.suggested = [suggestVerdict(r.doc.findings), ...(prior && prior.doc.target.head === t.head ? prior.suggested ?? [] : []).filter((v) => v.by !== IN_HOUSE)];

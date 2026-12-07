@@ -420,9 +420,26 @@ prepared at the depth in force then: reopening it at the same head reuses it (an
 since), and `prview <PR> --fresh` prepares it again at the new depth. The summary's "Prepared by" line names any depth
 other than `quick`.
 
+### Focus
+
+What the critic looks for is part of its instructions: by default, bugs, wrong logic, unhandled cases, security holes,
+broken or missing tests and designs that will hurt. `focus_file = "<path>"` at the top of the config (`~` expands), or
+`--focus-file PATH` for one run, replaces that part with the text of your own file, for when your review has a
+different job: a security and production-stability sign-off, accessibility, your team's own policies.
+`--no-focus-file` goes back to the built-in focus for a run.
+
+Only what to look for changes. How the critic reads the hunks, anchors findings, rates severity and replies is fixed,
+and so are the guide and the refute, so your findings are handled like any others. Write the file as instructions to
+the reviewer: what to raise, what to leave out, and what high, medium and low mean for you. Keep it under 16,000
+characters; a file that is set but missing stops the review rather than running without it.
+
+A review is prepared with the focus in force then; one prepared with another focus, or with an earlier version of the
+same file, is prepared again when it is opened. The summary's "Prepared by" line names the file and a hash of its text.
+
 ```toml
 blind = true                 # top level, before any [table]: hide findings until a chapter is read
 refute = "deep"              # off | quick (default) | deep | thorough: see Refute depth
+focus_file = "~/.config/prview/focus.md"   # optional: what the critic looks for, in your words: see Focus
 [models.claude]              # kinds: claude-cli | anthropic | openai-compatible
 kind = "claude-cli"
 [models.sonnet]
