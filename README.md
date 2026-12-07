@@ -434,7 +434,8 @@ the reviewer: what to raise, what to leave out, and what high, medium and low me
 characters; a file that is set but missing stops the review rather than running without it.
 
 A review is prepared with the focus in force then; one prepared with another focus, or with an earlier version of the
-same file, is prepared again when it is opened. The summary's "Prepared by" line names the file and a hash of its text.
+same file, is prepared again when it is opened, so turning `focus_file` on prepares each review again once. A relative
+`focus_file` path in the config is read from the config file's directory. The summary's "Prepared by" line names the file and a hash of its text.
 
 ```toml
 blind = true                 # top level, before any [table]: hide findings until a chapter is read

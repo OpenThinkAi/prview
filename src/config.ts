@@ -5,7 +5,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { effectiveKeys, KeysError, type Binding, type Keymap } from "./keys.ts";
 import { ACTION_KINDS, DEFAULTS, type Defaults } from "./triage.ts";
 import type { DecisionKind } from "./document.ts";
@@ -45,7 +45,6 @@ export type RefuteDepth = (typeof REFUTE_DEPTHS)[number];
 export const DEFAULT_REFUTE: RefuteDepth = "quick";
 export const isRefuteDepth = (v: unknown): v is RefuteDepth => typeof v === "string" && (REFUTE_DEPTHS as readonly string[]).includes(v);
 
-
 export type ModelDef = { name: string; kind: Kind; endpoint?: string; model?: string; keyEnv?: string; keyKeychain?: string };
 /** `[azure]`: how prview signs in to Azure DevOps. `az` (default) mints an Entra token with the az CLI; `pat` reads an org-scoped PAT from pat_env, then pat_keychain. */
 export type AzureConfig = { auth: "az" | "pat"; tenant?: string; patEnv?: string; patKeychain?: string };
@@ -56,7 +55,7 @@ export type Config = { models: Record<string, ModelDef>; roles: Partial<Record<R
   /** How deep the second look at each finding goes when a review is prepared. */ refute: RefuteDepth;
   /** How Azure DevOps credentials resolve ([azure]). */ azure: AzureConfig;
   /** Install a newer release in the background when the daily check finds one (update.ts); off, it is only noticed. */ autoUpdate: boolean;
-  /** `focus_file`: a file whose text replaces what the critic is told to look for, ~ expanded; read when a review is prepared. */ focusFile?: string; path: string | null };
+  /** `focus_file`: a file whose text replaces what the critic is told to look for, ~ expanded, a relative path against the config's directory; read when a review is prepared. */ focusFile?: string; path: string | null };
 /** A model whose credential has been looked up and is ready to call. */
 export type Resolved = { def: ModelDef; key?: string };
 export type Lookups = { env: Record<string, string | undefined>; keychain: (service: string) => string | undefined };
@@ -221,7 +220,8 @@ export function parseConfig(text: string, path: string | null = null): Config {
   if (t.auto_update !== undefined && typeof t.auto_update !== "boolean") throw new ConfigError("auto_update must be true or false");
   if (t.refute !== undefined && !isRefuteDepth(t.refute)) throw new ConfigError(`refute must be one of ${REFUTE_DEPTHS.map((d) => `"${d}"`).join(", ")}`);
   const focusRaw = str(t, "focus_file", "focus_file");
-  const focusFile = focusRaw ? focusRaw.replace(/^~(?=$|\/)/, homedir()) : undefined;
+  // ~ expands; a relative path is the config file's neighbour, not the directory prview happens to run in.
+  const focusFile = focusRaw ? resolve(path ? dirname(path) : homedir(), focusRaw.replace(/^~(?=$|\/)/, homedir())) : undefined;
   const editor = str(t, "editor", "editor");
   // [keys]: "<action>" = "k" sets the primary; { primary = "k", secondary = "j" } either or both; secondary = "" removes it.
   const overrides: Record<string, Binding> = {};

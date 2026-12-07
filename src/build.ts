@@ -8,7 +8,7 @@
 //   <slug>.json    the document, plus what only this machine needs (where the clone and worktree
 //                  are, the cursor, which model ran)
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { earlyTitles } from "./blind.ts";
@@ -344,13 +344,16 @@ function worktreeAt(repo: string, slug: string, head: string): string {
 
 // ---------------------------------------------------------------- building
 
-/** The text of a `focus_file`, or undefined when none is set. A set file that cannot be read fails loudly. */
-export function houseRules(path: string | undefined): string | undefined {
+/** The text of a `focus_file`, or undefined when none is set. A set file that is missing, not a file, empty or too long fails loudly. */
+export function readFocus(path: string | undefined): string | undefined {
   if (!path) return undefined;
   if (!existsSync(path)) throw new Fail(`focus_file ${path} does not exist`);
+  if (!statSync(path).isFile()) throw new Fail(`focus_file ${path} is not a file`);
   const text = readFileSync(path, "utf8");
   if (text.length > 16_000) throw new Fail(`focus_file ${path} is ${text.length} characters; keep it under 16000`);
-  return text.trim() || undefined;
+  const own = text.trim();
+  if (!own) throw new Fail(`focus_file ${path} is empty; write what the critic should look for, or unset it`);
+  return own;
 }
 
 /** Names a focus in a saved review: the file's name and a hash of its text, so an edited file counts as a new focus. */
@@ -369,7 +372,7 @@ export async function build(repo: string, target: string | undefined, opts: Buil
   const depth: RefuteDepth = opts.refute ?? cfg?.refute ?? DEFAULT_REFUTE;
   // Read before anything is fetched, like the credentials: a focus_file that is missing or too long costs nothing.
   const focusPath = opts.focusFile === null ? undefined : opts.focusFile ?? cfg?.focusFile;
-  const house = models ? houseRules(focusPath) : undefined;
+  const house = models ? readFocus(focusPath) : undefined;
   const focus = house && focusPath ? focusTag(focusPath, house) : undefined;
   const { slug, target: t } = isPR(target) ? await fromPR(repo, target!, { say, http: opts.http }) : fromRange(repo, target);
   if (t.base === t.head) throw new Fail(`${t.label} has no changes`);
@@ -380,7 +383,8 @@ export async function build(repo: string, target: string | undefined, opts: Buil
   // produced it); once the head moves only the reader's own comments carry over (re-anchored where their line still is,
   // marked with the head they came from: carryover.ts), with the record of what was submitted before.
   // `--full` on a review prepared incrementally (a re-review) redoes it, like --fresh.
-  // A review prepared with another focus is redone: its findings answer a different question.
+  // A review prepared with another focus is redone: its findings answer a different question. The message is for the
+  // same head only: a moved head is prepared again anyway.
   const refocus = !!models && !!prior?.ai && prior.ai.focus !== focus;
   if (refocus && prior?.doc.target.head === t.head && !opts.fresh) say(`it was prepared with focus ${prior.ai!.focus ?? "built-in"}; focus is ${focus ?? "built-in"} now, so it is prepared again`);
   const same = !!prior && prior.doc.target.head === t.head && !opts.fresh && !(opts.full && prior.ai?.since) && !refocus;
