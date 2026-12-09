@@ -392,6 +392,16 @@ head it reviewed and the platform ids of what it posted; none is overwritten, an
 history, since a later re-review reads it; `prview done --purge <name>` removes it too. A submit with no platform (a
 local range) is recorded the same way, and a re-review of it says "recorded" where a posted one says "posted".
 
+**Retention.** History does not stay forever. A review is done with once its last submit went through and it has not
+been opened since (a failed submit, or opening it again, makes it in progress), or once `prview done` removed it. When
+that is more than 30 days ago, prview prunes it: the worktree, fetched refs and state, and its submission history. A
+review never submitted, or opened again after its submit, is never pruned. The pass runs by itself at most once a day,
+when a command that works on reviews runs (not `--help`, `keys`, `models`, `update`, or anything under `--dry-run`),
+and leaves alone the review that command names. `prview prune` runs it now; `--older-than DAYS` picks another age (0:
+any age) and `--dry-run` lists what would go. Set the window with `retention_days` in the config, or
+`$PRVIEW_RETENTION_DAYS` (which wins); `retention_days = 0` keeps everything. Reviews submitted with a prview before
+0.3.0 carry no done-with mark: `prview done` them, and their history is then pruned on the same clock.
+
 ## Models and configuration
 
 Models: named in `~/.config/prview/config.toml` (or `$PRVIEW_CONFIG`) and assigned per role. With no
@@ -532,6 +542,7 @@ tables prview does not know are left as they were.
 editor = "zed"   # v e runs this ($PRVIEW_EDITOR still wins)
 wrap = true      # long lines wrap from the start; v w still toggles
 auto_update = true  # install a newer release in the background (default false: only say it is out)
+retention_days = 30 # prune submitted reviews and their history this many days after (0 keeps them forever)
 ```
 
 A key is one printable character or a name: `up`, `down`, `left`, `right`, `shift-up` (and the other
@@ -545,7 +556,8 @@ or says it was removed. `prview keys` prints the same message and exits 1.
 State lives under `~/.cache/prview` (`$PRVIEW_HOME`): a worktree per review and one JSON file.
 `prview done <name>` removes both. Every submit is kept under `submitted/<name>/<UTC time>.json` (and
 `.md`), each recording the head it reviewed and the platform ids of what it posted, for a later re-review; `done`
-leaves that history alone, and `prview done --purge <name>` removes it too.
+leaves that history alone, and `prview done --purge <name>` removes it too. Reviews done with and their history are
+pruned after `retention_days` (30 by default; see Retention above). A new `$PRVIEW_HOME` is created owner-only (0700).
 
 ## One document, any producer
 
@@ -662,7 +674,8 @@ DevOps PR, REST calls to `dev.azure.com` (reading the PR, posting your review), 
 your PAT; and, in an installed prview, the update check: at most once a day a request to `registry.npmjs.org` for the
 latest version (and, before an install, a HEAD request for its tarball and a read of its provenance), which shows
 npm your IP address and when you run prview. `PRVIEW_NO_UPDATE=1` turns it off; a source checkout never makes it. State stays under `~/.cache/prview`
-(`$PRVIEW_HOME`) until `prview done` removes it (what you submitted, until `prview done --purge`).
+(`$PRVIEW_HOME`) until `prview done` removes it; what you submitted stays until `prview done --purge`, or until
+retention prunes it 30 days (`retention_days`) after the review is done with.
 
 ## Checking the guide's intents
 

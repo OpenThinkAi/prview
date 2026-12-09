@@ -311,7 +311,8 @@ export async function submit(r: Review, files: FileDiff[], opts: Choices & { all
 
   // What happened goes into the document too; the file is written again so it carries the record.
   d.submissions = [...(d.submissions ?? []), sub];
-  save(r);
+  // A submit that went through marks the review done with (retention may prune it later); a failed one leaves it open.
+  save(r, ok ? at : undefined);
   try { writeFileSync(p.file, exportDocument(r)); } catch {} // step 1 already wrote it; a stale record beats a lost file
   return { submission: sub, summary: parts.join(" · "), ok };
 }

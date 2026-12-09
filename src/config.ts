@@ -55,7 +55,8 @@ export type Config = { models: Record<string, ModelDef>; roles: Partial<Record<R
   /** How deep the second look at each finding goes when a review is prepared. */ refute: RefuteDepth;
   /** How Azure DevOps credentials resolve ([azure]). */ azure: AzureConfig;
   /** Install a newer release in the background when the daily check finds one (update.ts); off, it is only noticed. */ autoUpdate: boolean;
-  /** `focus_file`: a file whose text replaces what the critic is told to look for, ~ expanded, a relative path against the config's directory; read when a review is prepared. */ focusFile?: string; path: string | null };
+  /** `focus_file`: a file whose text replaces what the critic is told to look for, ~ expanded, a relative path against the config's directory; read when a review is prepared. */ focusFile?: string;
+  /** `retention_days`: how long a submitted review and its history are kept before prview prunes them (retention.ts); 0 keeps them forever, absent means the default. */ retentionDays?: number; path: string | null };
 /** A model whose credential has been looked up and is ready to call. */
 export type Resolved = { def: ModelDef; key?: string };
 export type Lookups = { env: Record<string, string | undefined>; keychain: (service: string) => string | undefined };
@@ -218,6 +219,7 @@ export function parseConfig(text: string, path: string | null = null): Config {
   if (t.blind !== undefined && typeof t.blind !== "boolean") throw new ConfigError("blind must be true or false");
   if (t.wrap !== undefined && typeof t.wrap !== "boolean") throw new ConfigError("wrap must be true or false");
   if (t.auto_update !== undefined && typeof t.auto_update !== "boolean") throw new ConfigError("auto_update must be true or false");
+  if (t.retention_days !== undefined && !(Number.isInteger(t.retention_days) && (t.retention_days as number) >= 0 && (t.retention_days as number) <= 36500)) throw new ConfigError("retention_days must be a whole number of days from 0 to 36500 (0 keeps submitted reviews forever)");
   if (t.refute !== undefined && !isRefuteDepth(t.refute)) throw new ConfigError(`refute must be one of ${REFUTE_DEPTHS.map((d) => `"${d}"`).join(", ")}`);
   const focusRaw = str(t, "focus_file", "focus_file");
   // ~ expands; a relative path is the config file's neighbour, not the directory prview happens to run in.
@@ -262,7 +264,7 @@ export function parseConfig(text: string, path: string | null = null): Config {
   if (auth !== "az" && auth !== "pat") throw new ConfigError('[azure]: auth must be "az" or "pat"');
   const azure: AzureConfig = { auth, tenant: str(at, "tenant", "[azure]"), patEnv: str(at, "pat_env", "[azure]"), patKeychain: str(at, "pat_keychain", "[azure]") };
   if (auth === "pat" && !azure.patEnv && !azure.patKeychain) throw new ConfigError('[azure]: auth = "pat" needs pat_env or pat_keychain');
-  return { models, roles, blind: t.blind === true, azure, keymap, defaults, editor, wrap: t.wrap === true, deep, refute: isRefuteDepth(t.refute) ? t.refute : DEFAULT_REFUTE, autoUpdate: t.auto_update === true, ...(focusFile ? { focusFile } : {}), path };
+  return { models, roles, blind: t.blind === true, azure, keymap, defaults, editor, wrap: t.wrap === true, deep, refute: isRefuteDepth(t.refute) ? t.refute : DEFAULT_REFUTE, autoUpdate: t.auto_update === true, ...(focusFile ? { focusFile } : {}), ...(typeof t.retention_days === "number" ? { retentionDays: t.retention_days } : {}), path };
 }
 
 /** The user's config, or the built-in (claude -p for everything) when there is no file. */
