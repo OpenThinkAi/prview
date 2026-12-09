@@ -96,16 +96,19 @@ export function purgeHistory(slug: string): number {
   return n;
 }
 
+/** How long kept history stays, as `done` and `prview prune` say it (retention.ts): 0 keeps it until removed. */
+export const windowText = (days: number) => days === 0 ? "kept until removed (retention_days = 0)" : `pruned ${days} day${days === 1 ? "" : "s"} after the last submit`;
+
 /**
  * `prview done`: the review goes; its submission history stays (a re-review reads it) unless purged. `retentionDays`
- * (retention.ts) is how long it stays: said with where it is, 0 meaning until removed by hand.
+ * (retention.ts) is how long it stays, said with where it is; unknown (a config prview cannot read), it is left out.
  */
-export function done(slug: string, purge: boolean, retentionDays = 30): string {
+export function done(slug: string, purge: boolean, retentionDays?: number): string {
   const kept = submissionsFor(slug).length;
   // With --purge, history left behind by a review already removed can still go.
   const removed = purge && kept && !existsSync(join(home(), `${slug}.json`)) ? undefined : remove(slug);
   if (purge) { const n = purgeHistory(slug); return [removed, n ? `purged ${n} submission${n === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · "); }
-  // Where it is, so what stays on disk (the documents hold the reader's private ignore notes too) is never a surprise.
-  const until = retentionDays === 0 ? "kept until removed (retention_days = 0)" : `pruned ${retentionDays} day${retentionDays === 1 ? "" : "s"} after the last submit`;
-  return kept ? `${removed} · kept ${kept} submission${kept === 1 ? "" : "s"} in ${historyDir(slug)}, ${until} (prview done --purge ${slug} removes ${kept === 1 ? "it" : "them"} now)` : removed!;
+  // Where it is and how long it stays, so what stays on disk (the documents hold the reader's private ignore notes too) is never a surprise.
+  const until = retentionDays === undefined ? "" : `, ${windowText(retentionDays)}`;
+  return kept ? `${removed} · kept ${kept} submission${kept === 1 ? "" : "s"} in ${historyDir(slug)}${until} (prview done --purge ${slug} removes ${kept === 1 ? "it" : "them"} now)` : removed!;
 }

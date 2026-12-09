@@ -116,3 +116,16 @@ test("done says where the history is kept and for how long", async () => {
   await submitted("said", 1);
   expect(done("said", false, 0)).toContain(`kept 1 submission in ${historyDir("said")}, kept until removed (retention_days = 0)`);
 });
+
+test("done leaves the window out when it is not known (a config prview cannot read)", async () => {
+  await submitted("unsaid", 1);
+  expect(done("unsaid", false)).toBe(`removed unsaid · kept 1 submission in ${historyDir("unsaid")} (prview done --purge unsaid removes it now)`);
+});
+
+test("the automatic pass skips, and tries again next time, when the window cannot be read", async () => {
+  rmSync(join(H(), "prune.json"), { force: true });
+  await submitted("bad-config", 90);
+  expect(autoPrune(() => { throw new ConfigError("config line 1: nope"); }, { now: NOW + 3 * DAY, env: {} })).toBeNull();
+  expect(existsSync(join(H(), "prune.json"))).toBe(false);
+  expect(existsSync(join(H(), "bad-config.json"))).toBe(true);
+});

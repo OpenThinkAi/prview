@@ -138,8 +138,7 @@ const USAGE = `usage: prview <PR# | PR url (GitHub or Azure DevOps) | base..head
                               again, or prview done removed it) longer ago than the retention window, with its worktree
                               and submission history; --dry-run lists them. The window is retention_days in the config
                               ($PRVIEW_RETENTION_DAYS wins), 30 by default, 0 keeping everything; prview also prunes
-                              by itself at most once a day, when a command that works on reviews runs. A review not yet
-                              submitted, or opened again since, is never pruned
+                              by itself at most once a day, when a command that works on reviews runs
   prview --version            print the version (also -V, or the word version)
   prview update [--dry-run]   check npm for a newer release now and install it (with bun or npm, whichever installed
                               prview), whatever auto_update says; a source checkout never updates itself. An installed
@@ -233,8 +232,16 @@ function versionLine(moduleDir = import.meta.dir, userHome = process.env.HOME ??
   return `prview ${runningVersion(moduleDir) ?? "(unknown version)"}${managerOf(moduleDir, userHome, process.env) ? "" : " (source checkout)"}`;
 }
 
-/** The config's retention_days; a config prview cannot read leaves the default (the command that needs it says why). */
-const configuredRetention = (): number | undefined => { try { return loadConfig().retentionDays; } catch { return undefined; } };
+/**
+ * Retention's automatic pass (retention.ts), at most once a day, leaving alone `keep`, the review the command works on.
+ * Never under --dry-run. A config prview cannot read skips the pass (and it is tried again next time): deleting is never
+ * what an unreadable setting falls back to.
+ */
+function housekeep(dryRun: boolean | undefined, keep: string | undefined): void {
+  if (dryRun) return;
+  const p = autoPrune(() => loadConfig().retentionDays, { keep });
+  if (p?.pruned.length) process.stderr.write(`prview: pruned ${prunedText(p.pruned)} done with more than ${p.days} days ago (retention_days; 0 keeps them)\n`);
+}
 
 async function main(args: string[]): Promise<void> {
   if (args[0] === "--version" || args[0] === "-V" || args[0] === "version") { console.log(versionLine()); return; }
@@ -286,13 +293,9 @@ async function main(args: string[]): Promise<void> {
   if (opts.mine && cmd !== "import" && cmd !== "show") throw new Fail("--mine only goes with import or show: prview import --mine <file>");
   if (opts.purge && cmd !== "done") throw new Fail("--purge only goes with done: prview done --purge <name>");
   if (opts.olderThan !== undefined && cmd !== "prune") throw new Fail("--older-than only goes with prune: prview prune --older-than <days>");
-  // Retention: a command that works on reviews prunes, at most once a day, what is done with and past the window; the
-  // review it names is left alone. Never under --dry-run, and never for help, keys, models or update.
-  if (!opts.dryRun && cmd && !["-h", "--help", "help", "models", "keys", "update", "prune"].includes(cmd)) {
-    const keep = ["open", "done", "writeup", "export"].includes(cmd) ? a1 : undefined;
-    const p = autoPrune(configuredRetention, { keep });
-    if (p?.pruned.length) process.stderr.write(`prview: pruned ${prunedText(p.pruned)} done with more than ${p.days} days ago (retention_days; 0 keeps them)\n`);
-  }
+  // Retention: a command that works on reviews prunes what is done with and past the window, sparing the review it names;
+  // one that builds or imports a review prunes once that review's name is known (a re-review reads its history).
+  if (["list", "open", "done", "writeup", "export"].includes(cmd ?? "")) housekeep(opts.dryRun, cmd === "list" ? undefined : a1);
   // The flag wins over the config either way; the config is only read when a screen is about to open.
   const doc = async () => { if (!a1) throw new Fail(`usage: prview ${cmd} <file | ->`); return a1 === "-" ? Bun.stdin.text() : Bun.file(resolve(a1)).text().catch(() => { throw new Fail(`cannot read ${a1}`); }); };
   switch (cmd) {
@@ -303,12 +306,12 @@ async function main(args: string[]): Promise<void> {
     case "list": console.log(all().map(({ slug, doc: { target: t, human: h } }) => `${slug}\t${t.label}\t${h.visited.length} read · ${h.comments.length} notes\t${t.title}`).join("\n")); return;
     case "writeup": { if (!a1) throw new Fail("usage: prview writeup <name>"); const r = load(a1); process.stdout.write(writeup(r.doc, filesOf(r), loadConfig().defaults)); const by = preparedBy(r.ai?.runs, r.ai?.refute, r.ai?.focus); if (by) process.stderr.write(`${by}\n`); return; }
     case "export": { if (!a1) throw new Fail("usage: prview export <name>"); process.stdout.write(exportDocument(load(a1))); return; }
-    case "import": { const r = importDocument(await doc(), opts.repo, opts.mine); console.log(`${r.slug}: ${r.doc.plan.chapters.length} chapters, ${findingCount(r)}. Open it with: prview open ${r.slug}`); return; }
-    case "show": { if (!process.stdout.isTTY) throw new Fail("prview needs a terminal"); const cfg = start(); return review(importDocument(await doc(), opts.repo, opts.mine), cfg, opts.blind ?? cfg.blind, opts.dryRun); }
-    case "done": { if (!a1) throw new Fail("usage: prview done [--purge] <name>"); console.log(done(a1, !!opts.purge, retentionDays(configuredRetention()))); return; }
+    case "import": { const r = importDocument(await doc(), opts.repo, opts.mine); housekeep(opts.dryRun, r.slug); console.log(`${r.slug}: ${r.doc.plan.chapters.length} chapters, ${findingCount(r)}. Open it with: prview open ${r.slug}`); return; }
+    case "show": { if (!process.stdout.isTTY) throw new Fail("prview needs a terminal"); const cfg = start(); const r = importDocument(await doc(), opts.repo, opts.mine); housekeep(opts.dryRun, r.slug); return review(r, cfg, opts.blind ?? cfg.blind, opts.dryRun); }
+    case "done": { if (!a1) throw new Fail("usage: prview done [--purge] <name>"); let days: number | undefined; try { days = retentionDays(loadConfig().retentionDays); } catch {} console.log(done(a1, !!opts.purge, days)); return; }
     case "prune": {
       if (a1) throw new Fail("usage: prview prune [--older-than DAYS] [--dry-run]");
-      const days = opts.olderThan ?? retentionDays(configuredRetention());
+      const days = opts.olderThan ?? retentionDays(loadConfig().retentionDays);
       if (opts.olderThan === undefined && days === 0) { console.log(`nothing pruned: submitted reviews are ${windowText(0)}; prview prune --older-than DAYS prunes anyway`); return; }
       const p = prune(days, { dryRun: opts.dryRun });
       for (const x of p) console.log(`${x.slug}\t${x.review ? "review and " : ""}${x.submissions} kept submission${x.submissions === 1 ? "" : "s"}\tdone with ${x.at.slice(0, 10)}`);
@@ -316,14 +319,14 @@ async function main(args: string[]): Promise<void> {
       return;
     }
     case "open": { if (!a1) throw new Fail("usage: prview open <name> (prview list)"); const cfg = start(); return review(await reopen(a1, opts), cfg, opts.blind ?? cfg.blind, opts.dryRun); }
-    case "prepare": { const r = await build(repoFor(a1, opts.repo), a1, opts); console.log(`${r.slug}: ${r.doc.plan.chapters.length} chapters, ${findingCount(r)}. Open it with: prview open ${r.slug}`); return; }
+    case "prepare": { const r = await build(repoFor(a1, opts.repo), a1, opts); housekeep(opts.dryRun, r.slug); console.log(`${r.slug}: ${r.doc.plan.chapters.length} chapters, ${findingCount(r)}. Open it with: prview open ${r.slug}`); return; }
   }
   const cfg = start();
   if (!process.stdout.isTTY) throw new Fail("prview needs a terminal");
   // Started before the build (which can take minutes), so its answer is usually in by the time the screen opens.
   const upd = updates(!!opts.dryRun, cfg);
   // finish() is idempotent: this one covers a build that fails while an install is already running.
-  try { return await review(await build(repoFor(cmd, opts.repo), cmd, opts), cfg, opts.blind ?? cfg.blind, opts.dryRun, upd); } finally { await upd.finish(); }
+  try { const r = await build(repoFor(cmd, opts.repo), cmd, opts); housekeep(opts.dryRun, r.slug); return await review(r, cfg, opts.blind ?? cfg.blind, opts.dryRun, upd); } finally { await upd.finish(); }
 }
 
 main(process.argv.slice(2)).then(() => process.exit(Number(process.exitCode ?? 0)), (e) => {

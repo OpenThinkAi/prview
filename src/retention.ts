@@ -12,6 +12,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { all, Fail, home, remove } from "./build.ts";
 import { purgeHistory, slugs, submissionsFor } from "./history.ts";
+export { windowText } from "./history.ts";
 
 export const DEFAULT_RETENTION_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -26,9 +27,6 @@ export function retentionDays(configured: number | undefined, env: Record<string
   }
   return configured ?? DEFAULT_RETENTION_DAYS;
 }
-
-/** How the window reads in a sentence: `after 30 days`, or that it is off. */
-export const windowText = (days: number) => days === 0 ? "kept until you remove them (retention_days = 0)" : `pruned ${days} day${days === 1 ? "" : "s"} after the last submit`;
 
 /** One thing a prune removed (or, in a dry run, would remove). */
 export type Pruned = { slug: string; review: boolean; submissions: number; at: string };
@@ -47,7 +45,11 @@ export function prune(olderThanDays: number, opts: { now?: number; dryRun?: bool
     live.add(r.slug);
     if (r.slug === opts.keep || !old(r.submitted)) continue;
     const n = submissionsFor(r.slug).length;
-    if (!opts.dryRun) { try { remove(r.slug); purgeHistory(r.slug); } catch { continue; } }
+    if (!opts.dryRun) {
+      try { remove(r.slug); } catch { continue; }
+      // The review is gone either way; history that cannot go now is an orphan the next pass takes.
+      try { purgeHistory(r.slug); } catch {}
+    }
     out.push({ slug: r.slug, review: true, submissions: n, at: r.submitted! });
   }
   for (const slug of slugs()) {
