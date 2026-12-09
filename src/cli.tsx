@@ -12,6 +12,7 @@ import { besideIn, editor, editorArgs } from "./editor.ts";
 import { show } from "./tui.tsx";
 import { submit } from "./submit.ts";
 import { done } from "./history.ts";
+import { autoPrune, prune, prunedText, retentionDays, windowText } from "./retention.ts";
 import { clean } from "./sanitize.ts";
 import type { Flow } from "./submit-flow.ts";
 import { backgroundCheck, managerOf, realDeps, runningVersion, updateCommand } from "./update.ts";
@@ -130,7 +131,15 @@ const USAGE = `usage: prview <PR# | PR url (GitHub or Azure DevOps) | base..head
                               import a document, then open it
   prview done [--purge] <name>
                               remove it (worktree, fetched refs, state); what you submitted from it is kept
-                              ($PRVIEW_HOME/submitted/<name>/, what a later re-review reads) unless --purge
+                              ($PRVIEW_HOME/submitted/<name>/, what a later re-review reads) unless --purge, and
+                              pruned retention_days (30) after the last submit; done says where and for how long
+  prview prune [--older-than DAYS] [--dry-run]
+                              remove now every review done with (its last submit went through and it was not opened
+                              again, or prview done removed it) longer ago than the retention window, with its worktree
+                              and submission history; --dry-run lists them. The window is retention_days in the config
+                              ($PRVIEW_RETENTION_DAYS wins), 30 by default, 0 keeping everything; prview also prunes
+                              by itself at most once a day, when a command that works on reviews runs. A review not yet
+                              submitted, or opened again since, is never pruned
   prview --version            print the version (also -V, or the word version)
   prview update [--dry-run]   check npm for a newer release now and install it (with bun or npm, whichever installed
                               prview), whatever auto_update says; a source checkout never updates itself. An installed
@@ -224,9 +233,12 @@ function versionLine(moduleDir = import.meta.dir, userHome = process.env.HOME ??
   return `prview ${runningVersion(moduleDir) ?? "(unknown version)"}${managerOf(moduleDir, userHome, process.env) ? "" : " (source checkout)"}`;
 }
 
+/** The config's retention_days; a config prview cannot read leaves the default (the command that needs it says why). */
+const configuredRetention = (): number | undefined => { try { return loadConfig().retentionDays; } catch { return undefined; } };
+
 async function main(args: string[]): Promise<void> {
   if (args[0] === "--version" || args[0] === "-V" || args[0] === "version") { console.log(versionLine()); return; }
-  const opts: BuildOpts & { repo?: string; blind?: boolean; dryRun?: boolean; mine?: boolean; purge?: boolean } = { context: 3, fresh: false };
+  const opts: BuildOpts & { repo?: string; blind?: boolean; dryRun?: boolean; mine?: boolean; purge?: boolean; olderThan?: number } = { context: 3, fresh: false };
   const rest: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -240,6 +252,11 @@ async function main(args: string[]): Promise<void> {
     else if (a === "--purge") opts.purge = true;
     else if (a === "--fresh") opts.fresh = true;
     else if (a === "--full") opts.full = true;
+    else if (a === "--older-than") {
+      const v = args[++i] ?? "";
+      if (!/^\d+$/.test(v) || Number(v) > 36500) throw new Fail("--older-than takes a whole number of days (0: any age)");
+      opts.olderThan = Number(v);
+    }
     else if (a === "--samples") {
       const n = Number(args[++i]);
       if (!Number.isInteger(n) || n < 1 || n > 9) throw new Fail("--samples takes a whole number from 1 to 9");
@@ -268,6 +285,14 @@ async function main(args: string[]): Promise<void> {
   const [cmd, a1] = rest;
   if (opts.mine && cmd !== "import" && cmd !== "show") throw new Fail("--mine only goes with import or show: prview import --mine <file>");
   if (opts.purge && cmd !== "done") throw new Fail("--purge only goes with done: prview done --purge <name>");
+  if (opts.olderThan !== undefined && cmd !== "prune") throw new Fail("--older-than only goes with prune: prview prune --older-than <days>");
+  // Retention: a command that works on reviews prunes, at most once a day, what is done with and past the window; the
+  // review it names is left alone. Never under --dry-run, and never for help, keys, models or update.
+  if (!opts.dryRun && cmd && !["-h", "--help", "help", "models", "keys", "update", "prune"].includes(cmd)) {
+    const keep = ["open", "done", "writeup", "export"].includes(cmd) ? a1 : undefined;
+    const p = autoPrune(configuredRetention, { keep });
+    if (p?.pruned.length) process.stderr.write(`prview: pruned ${prunedText(p.pruned)} done with more than ${p.days} days ago (retention_days; 0 keeps them)\n`);
+  }
   // The flag wins over the config either way; the config is only read when a screen is about to open.
   const doc = async () => { if (!a1) throw new Fail(`usage: prview ${cmd} <file | ->`); return a1 === "-" ? Bun.stdin.text() : Bun.file(resolve(a1)).text().catch(() => { throw new Fail(`cannot read ${a1}`); }); };
   switch (cmd) {
@@ -280,7 +305,16 @@ async function main(args: string[]): Promise<void> {
     case "export": { if (!a1) throw new Fail("usage: prview export <name>"); process.stdout.write(exportDocument(load(a1))); return; }
     case "import": { const r = importDocument(await doc(), opts.repo, opts.mine); console.log(`${r.slug}: ${r.doc.plan.chapters.length} chapters, ${findingCount(r)}. Open it with: prview open ${r.slug}`); return; }
     case "show": { if (!process.stdout.isTTY) throw new Fail("prview needs a terminal"); const cfg = start(); return review(importDocument(await doc(), opts.repo, opts.mine), cfg, opts.blind ?? cfg.blind, opts.dryRun); }
-    case "done": { if (!a1) throw new Fail("usage: prview done [--purge] <name>"); console.log(done(a1, !!opts.purge)); return; }
+    case "done": { if (!a1) throw new Fail("usage: prview done [--purge] <name>"); console.log(done(a1, !!opts.purge, retentionDays(configuredRetention()))); return; }
+    case "prune": {
+      if (a1) throw new Fail("usage: prview prune [--older-than DAYS] [--dry-run]");
+      const days = opts.olderThan ?? retentionDays(configuredRetention());
+      if (opts.olderThan === undefined && days === 0) { console.log(`nothing pruned: submitted reviews are ${windowText(0)}; prview prune --older-than DAYS prunes anyway`); return; }
+      const p = prune(days, { dryRun: opts.dryRun });
+      for (const x of p) console.log(`${x.slug}\t${x.review ? "review and " : ""}${x.submissions} kept submission${x.submissions === 1 ? "" : "s"}\tdone with ${x.at.slice(0, 10)}`);
+      console.log(`${opts.dryRun ? "would prune" : "pruned"} ${prunedText(p)}${days ? ` done with more than ${days} day${days === 1 ? "" : "s"} ago` : ""}`);
+      return;
+    }
     case "open": { if (!a1) throw new Fail("usage: prview open <name> (prview list)"); const cfg = start(); return review(await reopen(a1, opts), cfg, opts.blind ?? cfg.blind, opts.dryRun); }
     case "prepare": { const r = await build(repoFor(a1, opts.repo), a1, opts); console.log(`${r.slug}: ${r.doc.plan.chapters.length} chapters, ${findingCount(r)}. Open it with: prview open ${r.slug}`); return; }
   }

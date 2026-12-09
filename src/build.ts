@@ -65,7 +65,7 @@ export type Pos = { item: number; line: number };
 /** `ref` is what was asked for (a PR's canonical URL, a PR number in a review stored before URLs were, or a range), so the review can be rebuilt at a newer head. */
 /** `suggested`: the verdicts of documents imported at this head, shown in the opening summary as information only. */
 /** `asks`: the `a ?` conversations, by subject, kept on this machine only (never in the document). */
-export type Review = { slug: string; repo: string; ref?: string; worktree: string; context: number; created: string; pos: Pos; /** The severity filter (`f h`/`f m`/`f a`), kept here with the reader's place, never in the document; absent means all. */ filter?: Filter; ai?: Ai; doc: Doc; suggested?: Suggested[]; asks?: Asks; /** Where the reader's carried-over comments came from (carryover.ts), kept with the review, never in the document. */ carried?: Carried; /** A re-review (rereview.ts): the head last submitted at and what changed since; never in the document. */ since?: Since; /** `v s`: only the blocks changed since that review are shown, kept like the filter. */ sinceOnly?: true; /** A re-review: what the last submit posted, and where each item is now (previous.ts); worked out on every open, never in the document. */ previous?: Previous; /** A re-review: replies and resolves queued on those items for the next submit (earlier.ts), kept with the review, never in the document. */ earlier?: EarlierQueue };
+export type Review = { slug: string; repo: string; ref?: string; worktree: string; context: number; created: string; pos: Pos; /** The severity filter (`f h`/`f m`/`f a`), kept here with the reader's place, never in the document; absent means all. */ filter?: Filter; ai?: Ai; doc: Doc; suggested?: Suggested[]; asks?: Asks; /** Where the reader's carried-over comments came from (carryover.ts), kept with the review, never in the document. */ carried?: Carried; /** A re-review (rereview.ts): the head last submitted at and what changed since; never in the document. */ since?: Since; /** `v s`: only the blocks changed since that review are shown, kept like the filter. */ sinceOnly?: true; /** A re-review: what the last submit posted, and where each item is now (previous.ts); worked out on every open, never in the document. */ previous?: Previous; /** A re-review: replies and resolves queued on those items for the next submit (earlier.ts), kept with the review, never in the document. */ earlier?: EarlierQueue; /** When the last submit that went through finished, if nothing has been saved since: the review is done with, and retention (retention.ts) may prune it once this is older than the window. Any other save drops it. */ submitted?: string };
 
 export const home = () => process.env.PRVIEW_HOME ?? join(homedir(), ".cache", "prview");
 /** Create the cache dir owner-only (0700): it holds PR code, reviews, `a ?` conversations and private ignore notes.
@@ -255,7 +255,10 @@ export function checkHead(r: Review): void {
   if (at !== r.doc.target.head) throw new Fail(`${r.slug}'s worktree is at ${at.slice(0, 8) || "nothing"}, the document at ${r.doc.target.head.slice(0, 8)}: prview open ${r.slug} rebuilds it`);
 }
 
-export function save(r: Review): void {
+/** `submitted`: this save is a submit's (submit.ts), so the review is marked done with at that time; any other save
+ * (opening it again, a keystroke) drops the mark, so a review touched after its submit is in progress again. */
+export function save(r: Review, submitted?: string): void {
+  if (submitted) r.submitted = submitted; else delete r.submitted;
   ensureHome();
   writeFileSync(metaOf(r.slug), JSON.stringify(r));
 }
@@ -273,7 +276,7 @@ function revive(j: any): Review | undefined {
     typeof v?.by === "string" && v.by && ["approve", "request_changes", "comment"].includes(v.verdict) ? [{ by: v.by.slice(0, 40), verdict: v.verdict, ...(typeof v.reason === "string" && v.reason.trim() ? { reason: v.reason.trim().slice(0, 240) } : {}) }] : []);
   try {
     const asks = reviveAsks(j.asks);
-    return { slug: j.slug, repo: j.repo, ref: j.ref ?? j.target, worktree: j.worktree, context: j.context ?? 3, created: j.created, pos: j.pos ?? { item: 0, line: 0 }, ...(filterOf(j.filter) !== "all" ? { filter: filterOf(j.filter) } : {}), ...(sinceOf(j.since) ? { since: sinceOf(j.since) } : {}), ...(j.sinceOnly === true ? { sinceOnly: true as const } : {}), ai: j.ai, doc: parseDocument(raw), ...(suggested.length ? { suggested } : {}), ...(asks ? { asks } : {}), ...(carriedOf(j.carried) ? { carried: carriedOf(j.carried) } : {}), ...(earlierOf(j.earlier) ? { earlier: earlierOf(j.earlier) } : {}) };
+    return { slug: j.slug, repo: j.repo, ref: j.ref ?? j.target, worktree: j.worktree, context: j.context ?? 3, created: j.created, pos: j.pos ?? { item: 0, line: 0 }, ...(filterOf(j.filter) !== "all" ? { filter: filterOf(j.filter) } : {}), ...(sinceOf(j.since) ? { since: sinceOf(j.since) } : {}), ...(j.sinceOnly === true ? { sinceOnly: true as const } : {}), ai: j.ai, doc: parseDocument(raw), ...(suggested.length ? { suggested } : {}), ...(asks ? { asks } : {}), ...(carriedOf(j.carried) ? { carried: carriedOf(j.carried) } : {}), ...(earlierOf(j.earlier) ? { earlier: earlierOf(j.earlier) } : {}), ...(typeof j.submitted === "string" && !Number.isNaN(Date.parse(j.submitted)) ? { submitted: j.submitted } : {}) };
   } catch { return undefined; }
 }
 
