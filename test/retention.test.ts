@@ -129,3 +129,13 @@ test("the automatic pass skips, and tries again next time, when the window canno
   expect(existsSync(join(H(), "prune.json"))).toBe(false);
   expect(existsSync(join(H(), "bad-config.json"))).toBe(true);
 });
+
+test("the pass never deletes a worktree outside $PRVIEW_HOME", async () => {
+  const r = await submitted("outside", 90);
+  const elsewhere = mkdtempSync(join(tmp, "elsewhere-"));
+  writeFileSync(join(H(), "outside.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(H(), "outside.json"), "utf8")), worktree: elsewhere }));
+  expect(prune(30, { now: NOW }).map((x) => x.slug)).not.toContain("outside");
+  expect(existsSync(elsewhere)).toBe(true);
+  expect(existsSync(join(H(), "outside.json"))).toBe(true);
+  void r;
+});

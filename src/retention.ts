@@ -9,10 +9,9 @@
 // The automatic pass runs at most once a day, from a command that works on reviews; `prview prune` runs it on demand.
 
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { all, Fail, home, remove } from "./build.ts";
 import { purgeHistory, slugs, submissionsFor } from "./history.ts";
-export { windowText } from "./history.ts";
 
 export const DEFAULT_RETENTION_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -44,6 +43,8 @@ export function prune(olderThanDays: number, opts: { now?: number; dryRun?: bool
   for (const r of all()) {
     live.add(r.slug);
     if (r.slug === opts.keep || !old(r.submitted)) continue;
+    // Unattended deletes only what prview made: a state file named for its slug, a worktree inside $PRVIEW_HOME.
+    if (!existsSync(join(home(), `${r.slug}.json`)) || !resolve(r.worktree).startsWith(resolve(home()) + sep)) continue;
     const n = submissionsFor(r.slug).length;
     if (!opts.dryRun) {
       try { remove(r.slug); } catch { continue; }
@@ -55,7 +56,8 @@ export function prune(olderThanDays: number, opts: { now?: number; dryRun?: bool
   for (const slug of slugs()) {
     // A review still on disk (in progress, or unreadable) keeps its history: a re-review reads it.
     if (live.has(slug) || slug === opts.keep || existsSync(join(home(), `${slug}.json`))) continue;
-    const kept = submissionsFor(slug);
+    let kept: ReturnType<typeof submissionsFor>;
+    try { kept = submissionsFor(slug); } catch { continue; } // a name prview never wrote
     const newest = kept[0]?.at;
     if (!kept.length || !old(newest)) continue;
     if (!opts.dryRun) { try { purgeHistory(slug); } catch { continue; } }
